@@ -241,6 +241,91 @@ function CalendarCard({ c, state, run }: { c: Calendar; state: State; run: (f: (
   );
 }
 
+interface Person { id: number; name: string; email: string; admin: boolean; waiting: boolean }
+function People({ me, mailOn }: { me: number; mailOn: boolean }) {
+  const [list, setList] = useState<Person[] | null>(null);
+  const [f, setF] = useState({ name: '', email: '' });
+  const [links, setLinks] = useState<Record<number, string>>({});
+  const [sure, setSure] = useState<number | null>(null);
+  const [msg, setMsg] = useState('');
+  const [error, setError] = useState('');
+  const load = () => api<Person[]>('GET', '/people').then(setList, () => {});
+  useEffect(() => void load(), []);
+  const run = async (fn: () => Promise<string>) => {
+    setError('');
+    setMsg('');
+    try {
+      setMsg(await fn());
+      await load();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+  const sent = (r: { link: string; emailed: boolean }, p: { id: number; name: string; email: string }) => {
+    setLinks((x) => ({ ...x, [p.id]: r.link }));
+    return r.emailed ? `A link to choose a password was emailed to ${p.email}. It works for 7 days.` : `Copy the link next to ${p.name} and send it to them. It lets them choose a password and works for 7 days.`;
+  };
+  if (!list) return null;
+  return (
+    <Field label="People">
+      <p className="hint">Only people you add here can sign in. Each one gets a calendar of their own.</p>
+      {list.map((p) => (
+        <div className="person" key={p.id}>
+          <span>
+            <b>{p.name}</b> <small>{p.email}</small> {p.waiting && <small>Has not signed in yet</small>}
+          </span>
+          {links[p.id] && <CopyLink link={links[p.id]!} />}
+          {p.id !== me && !p.admin && sure === p.id && (
+            <>
+              <span className="hint">Deletes their calendars and events.</span>
+              <button type="button" className="danger" onClick={() => run(async () => { await api('DELETE', `/people/${p.id}`); setSure(null); return `${p.name} was removed.`; })}>
+                Remove
+              </button>
+              <button type="button" onClick={() => setSure(null)}>
+                Cancel
+              </button>
+            </>
+          )}
+          {p.id !== me && !p.admin && sure !== p.id && (
+            <>
+              <button type="button" className="quiet" onClick={() => run(async () => sent(await api('POST', `/people/${p.id}/link`), p))}>
+                {p.waiting ? 'New link' : 'Reset password'}
+              </button>
+              <button type="button" className="icon" aria-label={`Remove ${p.name}`} onClick={() => setSure(p.id)}>
+                <X size={16} />
+              </button>
+            </>
+          )}
+        </div>
+      ))}
+      <div className="row invite">
+        <input aria-label="Name of the person to add" placeholder="Name" maxLength={80} value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} />
+        <input type="email" aria-label="Email of the person to add" placeholder="Email address" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} />
+        <button
+          type="button"
+          disabled={!f.name.trim() || !f.email.trim()}
+          onClick={() =>
+            run(async () => {
+              const r = await api('POST', '/people', f);
+              setF({ name: '', email: '' });
+              return sent(r, { id: r.id, ...f });
+            })
+          }
+        >
+          <Plus size={16} /> Add person
+        </button>
+      </div>
+      {!mailOn && <p className="hint">Email is not set up, so links are not sent for you.</p>}
+      {error && (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      )}
+      {msg && <p role="status">{msg}</p>}
+    </Field>
+  );
+}
+
 const SERVICES: Record<string, { label: string; host: string; port: number; help?: string; url?: string }> = {
   gmail: { label: 'Gmail', host: 'smtp.gmail.com', port: 465, help: 'Google gives you a 16-letter app password. Two-step verification must be on.', url: 'https://myaccount.google.com/apppasswords' },
   icloud: { label: 'iCloud', host: 'smtp.mail.me.com', port: 587, help: 'Create an app-specific password in your Apple Account.', url: 'https://account.apple.com' },
@@ -486,6 +571,7 @@ export function SettingsDialog({ state, onPrefs, onBanner, onClose, reload, onSi
           </p>
         )}
       </Field>
+      {u.admin && <People me={u.id} mailOn={state.mailOn} />}
       {u.admin && <MailSettings reload={reload} />}
       <Field label="Password">
         {pw ? (

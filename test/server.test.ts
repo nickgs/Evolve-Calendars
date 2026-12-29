@@ -9,7 +9,7 @@ import { instant } from '../server/events.ts';
 import { pushHostAllowed } from '../server/reminders.ts';
 
 const dir = mkdtempSync(join(tmpdir(), 'evolve-test-'));
-const app = createApp({ dir, url: 'http://localhost:4280', clientDir: '/nonexistent', hosted: false });
+const app = createApp({ dir, url: 'http://localhost:4280', clientDir: '/nonexistent', hosted: false, openSignup: true });
 let base = '';
 let smtp: Server;
 let smtpPort = 0;
@@ -225,6 +225,7 @@ test('reminders reach the right people once, by email and alert', async () => {
   const start = instant('2027-01-04T10:00', ny).toMillis();
   app.reminders.tick(start - 61 * 60000);
   assert.equal((await ann.call('GET', '/state')).alerts.length, 0);
+  app.db.run("UPDATE users SET verified=1 WHERE email='ben@example.com'");
   app.reminders.tick(start - 60 * 60000);
   app.reminders.tick(start - 59 * 60000);
   for (let i = 0; i < 50 && inbox.length < 3; i++) await new Promise((r) => setTimeout(r, 50));

@@ -7,7 +7,7 @@ type Mode = 'in' | 'up' | 'forgot' | 'reset' | 'move';
 export function Auth({ onDone, invite, onInvite, reset }: { onDone: (joined: boolean) => void; invite: string | null; onInvite: (token: string | null) => void; reset: string | null }) {
   const [mode, setMode] = useState<Mode>(reset ? 'reset' : 'in');
   const [f, setF] = useState({ name: '', email: '', password: '', code: '' });
-  const [welcome, setWelcome] = useState({ setup: false });
+  const [welcome, setWelcome] = useState({ setup: false, signup: false });
   const [file, setFile] = useState<File | null>(null);
   const [msg, setMsg] = useState('');
   const [error, setError] = useState('');
@@ -29,7 +29,7 @@ export function Auth({ onDone, invite, onInvite, reset }: { onDone: (joined: boo
       (i) => {
         setAsked(i);
         setF((x) => ({ ...x, email: i.email }));
-        setMode(i.hasAccount ? 'in' : 'up');
+        setMode(i.hasAccount || !welcome.signup ? 'in' : 'up');
       },
       (e) => {
         setError(e.message);
@@ -127,6 +127,7 @@ export function Auth({ onDone, invite, onInvite, reset }: { onDone: (joined: boo
           </p>
         )}
         {msg && <p role="status">{msg}</p>}
+        {mode === 'in' && !welcome.signup && !welcome.setup && <p className="hint">Accounts are made by the person who runs this calendar. Ask them to add you.</p>}
         <button className="primary" disabled={busy}>
           {{ in: 'Sign in', up: 'Create account', forgot: 'Send reset link', reset: 'Save password', move: 'Move my calendar here' }[mode]}
         </button>
@@ -137,9 +138,11 @@ export function Auth({ onDone, invite, onInvite, reset }: { onDone: (joined: boo
             </button>
           ) : mode === 'in' ? (
             <>
-              <button type="button" className="linkish" onClick={() => swap('up')}>
-                Create an account
-              </button>
+              {welcome.signup && (
+                <button type="button" className="linkish" onClick={() => swap('up')}>
+                  Create an account
+                </button>
+              )}
               <button type="button" className="linkish" onClick={() => swap('forgot')}>
                 Forgot password
               </button>

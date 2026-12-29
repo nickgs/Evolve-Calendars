@@ -124,7 +124,7 @@ export class Reminders {
         this.emit(p.id, 'alert', { id, ...alert });
         void this.push(p.id, { id, ...alert });
       }
-      if (r.email && this.mailer.on && this.claim(e.id, at, p.id, 'email')) {
+      if (r.email && p.verified && this.mailer.on && this.claim(e.id, at, p.id, 'email')) {
         const lines = [e.title, when];
         if (e.location) lines.push(`Where: ${e.location}`);
         if (e.notes) lines.push(plain(e.notes));

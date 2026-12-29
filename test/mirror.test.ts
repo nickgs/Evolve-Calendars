@@ -101,6 +101,11 @@ async function world() {
   });
   return { up, down, address, computer, synced, web: () => new Client(address), loseAnswerTo: (v: string) => (loseAnswerTo = v), lost, site: () => site! };
 }
+const add = async (admin: Client, who: Client, name: string) => {
+  const p = person(name);
+  const { link } = await admin.call('POST', '/people', { name: p.name, email: p.email });
+  return who.call('POST', '/reset', { token: new URL(link).searchParams.get('reset'), password: p.password });
+};
 const person = (name: string) => ({ name, email: `${name.toLowerCase()}@example.com`, password: 'password1', tz: 'America/New_York' });
 const event = (calendarId: number, title: string, day: string, more = {}) => ({ calendarId, title, start: `2027-01-${day}T10:00`, end: `2027-01-${day}T11:00`, allDay: false, tz: 'America/New_York', repeat: null, reminders: [], style: {}, location: '', notes: '', categoryId: null, remindWho: null, ...more });
 
@@ -179,12 +184,13 @@ test('when two people change one event, the later change stays and the computer 
   const ann = w.web();
   await ann.call('POST', '/signup', { ...person('Ann'), code: 'code words' });
   const cal = (await ann.call('GET', '/state')).calendars[0].id;
-  const link = (await ann.call('POST', `/calendars/${cal}/invites`, { email: 'ben@example.com', role: 'editor' })).link;
-  const invite = new URL(link).searchParams.get('invite');
   const ids: Record<string, number> = {};
   for (const [title, day] of [['Theirs later', '04'], ['Mine later', '05'], ['Gone', '06'], ['Deleted here', '07']] as const) ids[title] = (await ann.call('POST', '/events', event(cal, title, day))).id;
   const pc = await w.computer();
-  assert.equal((await pc.me.call('POST', '/signup', { ...person('Ben'), invite })).joined, true);
+  await pc.me.call('POST', '/signup', person('Ben'), 403);
+  await add(ann, pc.me, 'Ben');
+  const link = (await ann.call('POST', `/calendars/${cal}/invites`, { email: 'ben@example.com', role: 'editor' })).link;
+  await pc.me.call('POST', '/join', { token: new URL(link).searchParams.get('invite') });
   await w.synced(pc);
   const here = Object.fromEntries((await pc.me.call('GET', '/events?from=2027-01-01&to=2027-01-31')).map((o: any) => [o.title, o.id]));
   const pause = () => new Promise((r) => setTimeout(r, 30));
@@ -223,7 +229,7 @@ test('sharing, roles, choosing calendars and signing out work through a computer
   const annCal = (await ann.call('GET', '/state')).calendars[0].id;
   await ann.call('POST', '/events', event(annCal, 'Ann event', '04'));
   const pc = await w.computer();
-  await pc.me.call('POST', '/signup', person('Ben'));
+  await add(ann, pc.me, 'Ben');
   const benCal = (await pc.me.call('GET', '/state')).calendars[0].id;
   assert.deepEqual(await pc.me.titles(), []);
   await pc.me.call('POST', '/events', event(benCal, 'Ben event', '05'));
@@ -236,8 +242,11 @@ test('sharing, roles, choosing calendars and signing out work through a computer
   assert.deepEqual(await pc.me.titles(), ['Ann event 04', 'Ben event 05']);
   await w.synced(pc);
   assert.deepEqual(await ann.titles(), ['Ann event 04']);
+  await pc.me.call('POST', `/calendars/${benCal}/invites`, { email: 'cat@example.com', role: 'viewer' }, 400);
+  await pc.me.call('POST', '/people', { name: 'Cat', email: 'cat@example.com' }, 403);
+  await ann.call('POST', '/people', { name: 'Cat', email: 'cat@example.com' });
   const made = await pc.me.call('POST', `/calendars/${benCal}/invites`, { email: 'cat@example.com', role: 'viewer' });
-  assert.equal(made.name, null);
+  assert.equal(made.name, 'Cat');
   assert.equal((await pc.me.call('GET', '/state')).calendars.find((c: any) => c.id === benCal).invites[0].link, made.link);
   await ann.call('DELETE', `/calendars/${annCal}/members/${(await pc.me.call('GET', '/state')).user.id}`);
   await until('the calendar to go away', async () => (await pc.me.call('GET', '/state')).calendars.length === 1);
@@ -263,7 +272,7 @@ test('losing the sign-in keeps unsent changes for the same person', async () => 
   const w = await world();
   const web = w.web();
   await web.call('POST', '/signup', { ...person('Ann'), code: 'code words' });
-  await w.web().call('POST', '/signup', person('Ben'));
+  await add(web, w.web(), 'Ben');
   const cal = (await web.call('GET', '/state')).calendars[0].id;
   const pc = await w.computer();
   await pc.me.call('POST', '/login', { email: 'ann@example.com', password: 'password1' });

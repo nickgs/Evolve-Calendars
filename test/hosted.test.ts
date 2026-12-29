@@ -29,48 +29,66 @@ after(() => {
   dirs.forEach((d) => rmSync(d, { recursive: true, force: true }));
 });
 
-test('a hosted site needs the setup code once, then anyone can make an account of their own', async () => {
+test('a hosted site needs the setup code once, then only the person who runs it makes accounts', async () => {
   const closed = await start(true);
   await closed.call('POST', '/signup', { ...person('Ann'), code: '' }, 403);
-  const { call } = await start(true, 'correct horse');
-  assert.deepEqual((await call('GET', '/welcome')).data, { setup: true });
+  const { call, app } = await start(true, 'correct horse');
+  assert.deepEqual((await call('GET', '/welcome')).data, { setup: true, signup: true });
   await call('POST', '/signup', person('Eve'), 403);
   await call('POST', '/signup', { ...person('Eve'), code: 'wrong' }, 403);
   const ann = { cookie: (await call('POST', '/signup', { ...person('Ann'), code: 'correct horse' })).cookie };
   const cal = (await call('GET', '/state', undefined, 200, ann)).data.calendars[0].id;
-  assert.equal((await call('GET', '/welcome')).data.setup, false);
+  assert.deepEqual((await call('GET', '/welcome')).data, { setup: false, signup: false });
   const event = { calendarId: cal, title: 'Private', start: '2027-01-04', end: '2027-01-04', allDay: true, tz: 'America/New_York' };
   const { id } = (await call('POST', '/events', event, 200, ann)).data;
   const range = '/events?from=2027-01-01&to=2027-01-31';
-  const signed = await call('POST', '/signup', { ...person('Eve'), invite: 'made-up' });
-  assert.equal(signed.data.joined, false);
-  const eve = { cookie: signed.cookie };
+
+  await call('POST', '/signup', person('Eve'), 403);
+  await call('POST', '/signup', { ...person('Eve'), code: 'correct horse' }, 403);
+  await call('POST', `/calendars/${cal}/invites`, { email: 'eve@example.com', role: 'editor' }, 400, ann);
+  assert.equal(app.db.get('SELECT count(*) AS n FROM users')!.n, 1);
+
+  const added = (await call('POST', '/people', { name: 'Eve', email: 'Eve@Example.com' }, 200, ann)).data;
+  await call('POST', '/people', { name: 'Eve again', email: 'eve@example.com' }, 400, ann);
+  assert.equal(added.emailed, false);
+  await call('POST', '/login', { email: 'eve@example.com', password: '' }, 400);
+  await call('POST', '/login', { email: 'eve@example.com', password: 'password1' }, 400);
+  const token = (link: string) => new URL(link).searchParams.get('reset');
+  const again = (await call('POST', `/people/${added.id}/link`, undefined, 200, ann)).data;
+  await call('POST', '/reset', { token: token(added.link), password: 'password1' }, 400);
+  const eve = { cookie: (await call('POST', '/reset', { token: token(again.link), password: 'password1' })).cookie };
+  await call('POST', '/reset', { token: token(again.link), password: 'password2' }, 400);
   const hers = (await call('GET', '/state', undefined, 200, eve)).data;
   assert.equal(hers.user.admin, false);
+  assert.equal(hers.user.verified, true);
   assert.deepEqual(hers.calendars.map((c: any) => [c.name, c.role]), [["Eve's calendar", 'owner']]);
   assert.deepEqual((await call('GET', range, undefined, 200, eve)).data, []);
   assert.deepEqual((await call('GET', '/search?q=private&today=2027-01-01', undefined, 200, eve)).data, []);
   assert.equal((await call('GET', '/copy', undefined, 200, eve)).data.events.length, 0);
   await call('GET', `/events/${id}`, undefined, 404, eve);
-  const link = (await call('POST', `/calendars/${cal}/invites`, { email: 'ben@example.com', role: 'editor' }, 200, ann)).data.link;
-  const invite = new URL(link).searchParams.get('invite');
-  const made = await call('POST', '/signup', { ...person('Ben'), invite });
-  assert.equal(made.data.joined, true);
-  const state = (await call('GET', '/state', undefined, 200, { cookie: made.cookie })).data;
-  assert.equal(state.user.admin, false);
-  assert.deepEqual(state.calendars.map((c: any) => [c.role, c.shown]), [['owner', false], ['editor', true]]);
-  assert.equal((await call('GET', range, undefined, 200, { cookie: made.cookie })).data.length, 1);
-  assert.equal((await call('POST', '/signup', { ...person('Dan'), invite })).data.joined, false);
+  await call('GET', '/people', undefined, 403, eve);
+  await call('POST', '/people', { name: 'Fay', email: 'fay@example.com' }, 403, eve);
+  await call('DELETE', `/people/${added.id}`, undefined, 403, eve);
+  assert.deepEqual((await call('GET', '/people', undefined, 200, ann)).data.map((p: any) => [p.name, p.admin, p.waiting]), [['Ann', true, false], ['Eve', false, false]]);
 
   await call('POST', `/calendars/${cal}/invites`, { email: 'eve@example.com', role: 'viewer' }, 200, ann);
-  await call('POST', `/calendars/${cal}/invites`, { email: 'fay@example.com', role: 'viewer' }, 200, ann);
   const waiting = (await call('GET', '/state', undefined, 200, eve)).data.invitations;
   assert.deepEqual(waiting.map((i: any) => i.inviter), ['Ann']);
-  const fay = { cookie: (await call('POST', '/signup', person('Fay'))).cookie };
-  assert.deepEqual((await call('GET', '/state', undefined, 200, fay)).data.invitations, []);
-  await call('POST', '/join', { id: waiting[0].id }, 404, fay);
   await call('POST', '/join', { id: waiting[0].id }, 200, eve);
   assert.equal((await call('GET', range, undefined, 200, eve)).data.length, 1);
+  const eveCal = hers.calendars[0].id;
+  await call('POST', `/calendars/${eveCal}/invites`, { email: 'ann@example.com', role: 'viewer' }, 200, eve);
+  await call('POST', '/join', { id: (await call('GET', '/state', undefined, 200, ann)).data.invitations[0].id }, 200, ann);
+  assert.equal((await call('GET', '/state', undefined, 200, ann)).data.calendars.length, 2);
+
+  const annId = (await call('GET', '/state', undefined, 200, ann)).data.user.id;
+  await call('DELETE', `/people/${annId}`, undefined, 400, ann);
+  await call('DELETE', `/people/${added.id}`, undefined, 200, ann);
+  await call('GET', '/state', undefined, 401, eve);
+  await call('POST', '/login', { email: 'eve@example.com', password: 'password1' }, 400);
+  const left = (await call('GET', '/state', undefined, 200, ann)).data;
+  assert.deepEqual(left.calendars.map((c: any) => [c.name, c.members.length]), [["Ann's calendar", 1]]);
+  assert.equal((await call('GET', range, undefined, 200, ann)).data.length, 1);
 });
 
 test('a calendar moves from a computer to the web once, whole', async () => {
@@ -80,6 +98,8 @@ test('a calendar moves from a computer to the web once, whole', async () => {
   const event = { calendarId: cal.id, categoryId: cal.categories[2].id, title: 'Weekly', start: '2027-01-04T10:00', end: '2027-01-04T11:00', allDay: false, tz: 'America/New_York', repeat: { freq: 'week', every: 1, days: [1] }, reminders: [], style: {} };
   const { id } = (await home.call('POST', '/events', event, 200, ann)).data;
   await home.call('PUT', `/events/${id}`, { ...event, title: 'Moved one', start: '2027-01-12T10:00', end: '2027-01-12T11:00', scope: 'one', day: '2027-01-11' }, 200, ann);
+  await home.call('POST', '/signup', person('Ben'), 403);
+  await home.call('POST', '/people', { name: 'Ben', email: 'ben@example.com' }, 200, ann);
   await home.call('POST', `/calendars/${cal.id}/invites`, { email: 'ben@example.com', role: 'viewer' }, 200, ann);
   home.app.db.raw.exec('PRAGMA wal_checkpoint(TRUNCATE)');
   const file = readFileSync(join(home.dir, 'calendar.db'));

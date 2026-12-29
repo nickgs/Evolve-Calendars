@@ -18,7 +18,7 @@ const STARTER = [
   ['Health', '#a8e3dd'], ['Travel', '#d3c0f5'], ['Important', '#f8aba3'], ['Holidays', '#fbe98a'],
 ] as const;
 
-export interface Options { dir: string; url: string; clientDir: string; hosted: boolean; setupCode?: string; site?: string }
+export interface Options { dir: string; url: string; clientDir: string; hosted: boolean; setupCode?: string; site?: string; openSignup?: boolean }
 export interface User { id: number; email: string; name: string; tz: string; prefs: string; is_admin: number; verified: number; pass: string }
 interface Authed extends Request { user: User; sessionHash: string }
 
@@ -124,7 +124,7 @@ export function createApp(o: Options) {
     if (!o.setupCode) throw new HttpError(403, 'The setup code has not been chosen on the server yet.');
     if (typeof code !== 'string' || !same(code.trim(), o.setupCode.trim())) throw new HttpError(403, 'That setup code is not right.');
   };
-  api.get('/welcome', (_req, res) => void res.json({ setup: o.hosted && empty() }));
+  api.get('/welcome', (_req, res) => void res.json({ setup: o.hosted && empty(), signup: !!o.openSignup || empty() }));
   api.post('/move', (req, _res, next) => {
     if (!o.hosted) throw new HttpError(404, 'Not found.');
     checkSetup(req, decode(req.get('x-setup-code')));
@@ -134,6 +134,7 @@ export function createApp(o: Options) {
   api.post('/signup', async (req, res) => {
     limit(`signup:${req.ip}`, 20, 3600000);
     const starting = o.hosted && empty();
+    if (!o.openSignup && !empty()) throw new HttpError(403, 'Accounts on this calendar are made by the person who runs it. Ask them to add you.');
     if (starting) checkSetup(req, req.body.code);
     const invited = () => (typeof req.body.invite === 'string' ? inviteByToken(req.body.invite) : undefined);
     const name = text(req.body.name, 'Your name', 80);
@@ -409,6 +410,7 @@ export function createApp(o: Options) {
     if (db.get('SELECT 1 FROM members m JOIN users u ON u.id=m.user_id WHERE m.calendar_id=? AND u.email=?', cal, to)) throw bad('That person already shares this calendar.');
     const t = token();
     const other = db.get('SELECT id,name FROM users WHERE email=?', to);
+    if (!o.openSignup && !other) throw bad('Nobody on this calendar has that email address. Ask the person who runs it to add them first.');
     db.run('INSERT INTO invites(calendar_id,email,role,token,invited_by,created_at,user_id) VALUES(?,?,?,?,?,?,?) ON CONFLICT(calendar_id,email) DO UPDATE SET role=excluded.role, token=excluded.token, created_at=excluded.created_at, user_id=excluded.user_id', cal, to, role(req.body.role), t, me(req).id, Date.now(), other?.id ?? null);
     const name = db.get('SELECT name FROM calendars WHERE id=?', cal)!.name;
     const url = `${o.url}/?invite=${t}`;
@@ -572,6 +574,56 @@ export function createApp(o: Options) {
     if (!me(req).is_admin) throw new HttpError(403, 'Only the person who set up this calendar can change that.');
     if (process.env.SMTP_HOST) throw bad('Email is set up on the server itself.');
   };
+  const runs = (req: Request) => {
+    if (!me(req).is_admin) throw new HttpError(403, 'Only the person who runs this calendar can do that.');
+  };
+  const setupLink = (u: { id: number; email: string }, by: string) => {
+    db.run("DELETE FROM email_tokens WHERE user_id=? AND kind='reset'", u.id);
+    const url = `${o.url}/?reset=${emailToken(u.id, 'reset', 7 * 86400000)}`;
+    const emailed = mailer.queue(u.email, 'Your Evolve Calendars account', ['Your calendar is ready', `${by} made an account for you on Evolve Calendars. Choose a password to open it. This link works for 7 days.`], { label: 'Choose a password', url });
+    return { link: url, emailed };
+  };
+  api.get('/people', (req, res) => {
+    runs(req);
+    res.json(db.all("SELECT id,name,email,is_admin,pass='' AS waiting FROM users ORDER BY name COLLATE NOCASE,id").map((u) => ({ id: u.id, name: u.name, email: u.email, admin: !!u.is_admin, waiting: !!u.waiting })));
+  });
+  api.post('/people', (req, res) => {
+    runs(req);
+    limit(`people:${me(req).id}`, 100, 86400000);
+    const name = text(req.body.name, 'A name', 80);
+    const mail = email(req.body.email);
+    const uid = db.tx(() => {
+      if (db.get('SELECT 1 FROM users WHERE email=?', mail)) throw bad('Somebody already has an account with that email.');
+      const u = db.run("INSERT INTO users(email,name,pass,tz,is_admin,verified,created_at) VALUES(?,?,'',?,0,1,?)", mail, name, me(req).tz, Date.now()).id;
+      newCalendar(u, `${name.split(' ')[0]}'s calendar`.slice(0, 80));
+      return u;
+    });
+    res.json({ id: uid, ...setupLink({ id: uid, email: mail }, me(req).name) });
+  });
+  api.post('/people/:id/link', (req, res) => {
+    runs(req);
+    limit(`people:${me(req).id}`, 100, 86400000);
+    const u = db.get('SELECT id,email FROM users WHERE id=?', id(req.params.id));
+    if (!u) throw new HttpError(404, 'That person no longer has an account.');
+    res.json(setupLink(u, me(req).name));
+  });
+  api.delete('/people/:id', (req, res) => {
+    runs(req);
+    const u = db.get('SELECT id,is_admin FROM users WHERE id=?', id(req.params.id));
+    if (!u) throw new HttpError(404, 'That person no longer has an account.');
+    if (u.id === me(req).id || u.is_admin) throw bad('The person who runs this calendar cannot be removed.');
+    const people = db.tx(() => {
+      const theirs = db.all("SELECT calendar_id FROM members WHERE user_id=? AND role='owner'", u.id).map((m) => m.calendar_id as number);
+      const seen = db.all('SELECT DISTINCT user_id FROM members WHERE calendar_id IN (SELECT calendar_id FROM members WHERE user_id=?)', u.id).map((m) => m.user_id as number).filter((x) => x !== u.id);
+      for (const cal of theirs) db.run('DELETE FROM calendars WHERE id=?', cal);
+      db.run('DELETE FROM users WHERE id=?', u.id);
+      keepOneShown(...seen);
+      return seen;
+    });
+    for (const r of streams.get(u.id) ?? []) r.end();
+    changed(...people);
+    res.json({ ok: true });
+  });
   api.get('/mail', (req, res) => {
     if (!me(req).is_admin) throw new HttpError(403, 'Only the person who set up this calendar can see that.');
     const c = mailer.config();

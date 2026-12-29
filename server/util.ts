@@ -22,9 +22,10 @@ export async function hashPassword(pw: string) {
 }
 const DUMMY = `${'00'.repeat(16)}:${'00'.repeat(64)}`;
 export async function checkPassword(pw: string, stored: string | undefined) {
-  const [salt, key] = (stored ?? DUMMY).split(':') as [string, string];
+  const set = !!stored && /^[0-9a-f]{32}:[0-9a-f]{128}$/.test(stored);
+  const [salt, key] = (set ? stored! : DUMMY).split(':') as [string, string];
   const got = await derive(pw, Buffer.from(salt, 'hex'));
-  return timingSafeEqual(got, Buffer.from(key, 'hex')) && stored !== undefined;
+  return timingSafeEqual(got, Buffer.from(key, 'hex')) && set;
 }
 
 export function text(v: unknown, label: string, max: number, required = true): string {
